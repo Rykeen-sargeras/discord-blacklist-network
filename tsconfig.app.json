@@ -1,0 +1,96 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { apiFetch } from '../api.js';
+import { ErrorNotice, Loading } from '../components/State.js';
+
+interface GuildDetail {
+  guild: { id: string; name: string; iconUrl: string | null; owner: boolean };
+  canManage: boolean;
+  config: null | {
+    enforcementEnabled: boolean; autoBanEnabled: boolean; reviewOnly: boolean; dryRun: boolean;
+    logChannelId: string | null; appealChannelId: string | null;
+    protectedRoleIds: string[]; dashboardRoleIds: string[];
+  };
+  channels: Array<{ id: string; name: string; botCanSend: boolean }>;
+  roles: Array<{ id: string; name: string; position: number; aboveBot: boolean }>;
+  health: {
+    botHasBanPermission: boolean; botCanSendLogMessages: boolean; botRolePosition: number;
+    hierarchyProblem: boolean; missingPermissions: string[];
+  };
+}
+
+const defaults = {
+  enforcementEnabled: false, autoBanEnabled: true, reviewOnly: false, dryRun: true,
+  logChannelId: '', appealChannelId: '', protectedRoleIds: [] as string[], dashboardRoleIds: [] as string[],
+};
+
+export function GuildPage() {
+  const { guildId } = useParams();
+  const queryClient = useQueryClient();
+  const query = useQuery({ queryKey: ['guild', guildId], queryFn: () => apiFetch<GuildDetail>(`/api/guilds/${guildId}`), enabled: Boolean(guildId) });
+  const [form, setForm] = useState(defaults);
+  useEffect(() => {
+    if (query.data) setForm({
+      ...defaults,
+      ...(query.data.config ?? {}),
+      logChannelId: query.data.config?.logChannelId ?? '',
+      appealChannelId: query.data.config?.appealChannelId ?? '',
+      protectedRoleIds: query.data.config?.protectedRoleIds ?? [],
+      dashboardRoleIds: query.data.config?.dashboardRoleIds ?? [],
+    });
+  }, [query.data]);
+
+  const save = useMutation({
+    mutationFn: () => apiFetch(`/api/guilds/${guildId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ ...form, logChannelId: form.logChannelId || null, appealChannelId: form.appealChannelId || null }),
+    }),
+    onSuccess: async () => { await queryClient.invalidateQueries({ queryKey: ['guild', guildId] }); await queryClient.invalidateQueries({ queryKey: ['guilds'] }); },
+  });
+  const testLog = useMutation({ mutationFn: () => apiFetch(`/api/guilds/${guildId}/test-log`, { method: 'POST' }) });
+  const testBan = useMutation({ mutationFn: () => apiFetch<{ ok: boolean }>(`/api/guilds/${guildId}/test-ban-permission`, { method: 'POST' }) });
+
+  if (query.isLoading) return <Loading />;
+  if (query.error) return <ErrorNotice error={query.error} />;
+  const data = query.data!;
+  const toggleRole = (field: 'protectedRoleIds' | 'dashboardRoleIds', id: string) => setForm((current) => ({
+    ...current,
+    [field]: current[field].includes(id) ? current[field].filter((value) => value !== id) : [...current[field], id],
+  }));
+
+  return (
+    <>
+      <header className="page-header"><div className="title-with-icon">{data.guild.iconUrl && <img src={data.guild.iconUrl} alt="" />}<div><h1>{data.guild.name}</h1><p>Server ID: {data.guild.id}</p></div></div></header>
+      <div className="health-grid">
+        <div className={`health ${data.health.botHasBanPermission ? 'good' : 'bad'}`}><strong>Ban Members</strong><span>{data.health.botHasBanPermission ? 'Available' : 'Missing'}</span></div>
+        <div className={`health ${data.health.botCanSendLogMessages ? 'good' : 'bad'}`}><strong>Log channel</strong><span>{data.health.botCanSendLogMessages ? 'Ready' : 'Not ready'}</span></div>
+        <div className={`health ${!data.health.hierarchyProblem ? 'good' : 'warn'}`}><strong>Bot role position</strong><span>{data.health.botRolePosition}</span></div>
+      </div>
+      {!data.canManage && <div className="alert info">You have delegated dashboard access. Only a Discord Administrator or user with Manage Server can change these settings.</div>}
+      <section className="panel form-panel"><h2>Enforcement settings</h2>
+        <div className="toggle-list">
+          {([
+            ['enforcementEnabled', 'Enable blacklist enforcement', 'The server participates in the shared network.'],
+            ['autoBanEnabled', 'Automatically ban matches', 'Turn off to send cases to review instead.'],
+            ['reviewOnly', 'Review-only mode', 'Never take an automatic moderation action.'],
+            ['dryRun', 'Dry-run mode', 'Record what would happen without banning anyone.'],
+          ] as const).map(([field, label, help]) => <label className="toggle-row" key={field}><div><strong>{label}</strong><small>{help}</small></div><input type="checkbox" checked={form[field]} onChange={(event) => setForm({ ...form, [field]: event.target.checked })} /></label>)}
+        </div>
+        <div className="form-grid">
+          <label>Moderation log channel<select value={form.logChannelId} onChange={(event) => setForm({ ...form, logChannelId: event.target.value })}><option value="">Select a channel</option>{data.channels.map((channel) => <option value={channel.id} key={channel.id} disabled={!channel.botCanSend}>#{channel.name}{channel.botCanSend ? '' : ' (missing permissions)'}</option>)}</select></label>
+          <label>Appeal channel (optional)<select value={form.appealChannelId} onChange={(event) => setForm({ ...form, appealChannelId: event.target.value })}><option value="">None</option>{data.channels.map((channel) => <option value={channel.id} key={channel.id}>#{channel.name}</option>)}</select></label>
+        </div>
+        <h3>Protected roles</h3><p className="help">Members with these roles are sent to manual review.</p>
+        <div className="role-grid">{data.roles.map((role) => <label className="role-check" key={role.id}><input type="checkbox" checked={form.protectedRoleIds.includes(role.id)} onChange={() => toggleRole('protectedRoleIds', role.id)} /><span>{role.name}</span>{role.aboveBot && <small>Above bot</small>}</label>)}</div>
+        <h3>Dashboard access roles</h3><p className="help">Stored for delegated server access. Administrator and Manage Server are always accepted.</p>
+        <div className="role-grid">{data.roles.map((role) => <label className="role-check" key={role.id}><input type="checkbox" checked={form.dashboardRoleIds.includes(role.id)} onChange={() => toggleRole('dashboardRoleIds', role.id)} /><span>{role.name}</span></label>)}</div>
+        {save.error && <ErrorNotice error={save.error} />}
+        <div className="actions"><button className="button primary" onClick={() => save.mutate()} disabled={save.isPending || !data.canManage}>{save.isPending ? 'Saving…' : 'Save settings'}</button><button className="button" onClick={() => testLog.mutate()} disabled={testLog.isPending || !data.canManage}>Send test log</button><button className="button" onClick={() => testBan.mutate()} disabled={testBan.isPending || !data.canManage}>Check ban permission</button></div>
+        {testLog.isSuccess && <div className="alert success">Test log sent.</div>}
+        {testLog.error && <ErrorNotice error={testLog.error} />}
+        {testBan.isSuccess && <div className={`alert ${testBan.data.ok ? 'success' : 'error'}`}>{testBan.data.ok ? 'The bot has Ban Members permission.' : 'The bot cannot ban members yet.'}</div>}
+      </section>
+    </>
+  );
+}

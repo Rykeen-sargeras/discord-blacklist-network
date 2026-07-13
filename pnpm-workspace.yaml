@@ -1,0 +1,43 @@
+import { DiscordPermissionBits, MODERATOR_ROLE_ORDER, ROLE_CAPABILITIES } from './constants.js';
+import type { Capability, ModeratorRoleName } from './constants.js';
+
+export function parsePermissions(raw: string | number | bigint | null | undefined): bigint {
+  if (raw === null || raw === undefined) return 0n;
+  try { return BigInt(raw); } catch { return 0n; }
+}
+
+export function hasBit(permissions: bigint, bit: bigint): boolean {
+  return (permissions & bit) === bit;
+}
+
+export function hasDiscordPermission(permissions: bigint, bit: bigint): boolean {
+  return hasBit(permissions, DiscordPermissionBits.ADMINISTRATOR) || hasBit(permissions, bit);
+}
+
+export function canManageGuild(rawPermissions: string | number | bigint): boolean {
+  const permissions = parsePermissions(rawPermissions);
+  return hasBit(permissions, DiscordPermissionBits.ADMINISTRATOR) ||
+    hasBit(permissions, DiscordPermissionBits.MANAGE_GUILD);
+}
+
+export function capabilitiesForRole(role: ModeratorRoleName): readonly Capability[] {
+  return ROLE_CAPABILITIES[role] ?? [];
+}
+
+export function roleHasCapability(role: ModeratorRoleName, capability: Capability): boolean {
+  return capabilitiesForRole(role).includes(capability);
+}
+
+export function resolveCapabilities(input: {
+  isBotOwner: boolean;
+  role: ModeratorRoleName | null;
+  suspended: boolean;
+}): Capability[] {
+  if (input.isBotOwner) return [...capabilitiesForRole('OWNER')];
+  if (!input.role || input.suspended) return [];
+  return [...capabilitiesForRole(input.role)];
+}
+
+export function outranks(actor: ModeratorRoleName, target: ModeratorRoleName): boolean {
+  return MODERATOR_ROLE_ORDER.indexOf(actor) < MODERATOR_ROLE_ORDER.indexOf(target);
+}

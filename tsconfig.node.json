@@ -1,0 +1,32 @@
+import type { BlacklistEntryView, Paginated, SessionUser } from '@blacklist/shared';
+import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
+import { Link, useOutletContext } from 'react-router-dom';
+import { apiFetch } from '../api.js';
+import { Empty, ErrorNotice, Loading } from '../components/State.js';
+
+export function BlacklistPage() {
+  const { user } = useOutletContext<{ user: SessionUser }>();
+  const [search, setSearch] = useState('');
+  const [status, setStatus] = useState('ACTIVE');
+  const query = useQuery({
+    queryKey: ['blacklist', search, status],
+    queryFn: () => apiFetch<Paginated<BlacklistEntryView>>(`/api/blacklist?query=${encodeURIComponent(search)}&status=${status}`),
+  });
+  const exportCsv = async () => {
+    const csv = await apiFetch<string>(`/api/blacklist?query=${encodeURIComponent(search)}&status=${status}&format=csv&pageSize=100`);
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    const anchor = document.createElement('a');
+    anchor.href = url; anchor.download = 'blacklist.csv'; anchor.click(); URL.revokeObjectURL(url);
+  };
+  return (
+    <>
+      <header className="page-header"><div><h1>Blacklist</h1><p>Search active and historical network cases.</p></div><div className="actions">{user.capabilities.includes('blacklist:export') && <button className="button" onClick={() => void exportCsv()}>Export CSV</button>}{user.capabilities.includes('blacklist:create') && <Link className="button primary" to="/blacklist/new">Add entry</Link>}</div></header>
+      <section className="panel"><div className="filters"><input placeholder="Search user ID, username, case, or reason" value={search} onChange={(event) => setSearch(event.target.value)} /><select value={status} onChange={(event) => setStatus(event.target.value)}><option value="ACTIVE">Active</option><option value="REMOVED">Removed</option><option value="PENDING_REVIEW">Pending review</option><option value="APPEALED">Appealed</option></select></div>
+        {query.isLoading ? <Loading /> : query.error ? <ErrorNotice error={query.error} /> : query.data!.items.length === 0 ? <Empty>No matching blacklist entries.</Empty> : (
+          <div className="table-wrap"><table><thead><tr><th>Case</th><th>User</th><th>Reason</th><th>Status</th><th>Added</th><th>Bans</th></tr></thead><tbody>{query.data!.items.map((entry) => <tr key={entry.id}><td><Link to={`/blacklist/${entry.id}`}>{entry.caseId}</Link></td><td><strong>{entry.username ?? 'Unknown user'}</strong><br /><code>{entry.userId}</code></td><td className="truncate">{entry.reason}</td><td><span className={`badge ${entry.status === 'ACTIVE' ? 'danger' : 'neutral'}`}>{entry.status}</span></td><td>{new Date(entry.createdAt).toLocaleDateString()}</td><td>{entry.successfulBans}</td></tr>)}</tbody></table></div>
+        )}
+      </section>
+    </>
+  );
+}

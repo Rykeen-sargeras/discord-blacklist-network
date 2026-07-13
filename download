@@ -1,0 +1,140 @@
+import { z } from 'zod';
+import { PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX } from './constants.js';
+import { sanitizeUrl } from './sanitize.js';
+
+export const snowflakeSchema = z.string().trim().regex(/^\d{17,20}$/, 'Must be a valid Discord ID');
+export const httpUrlSchema = z.string().trim().max(2048)
+  .refine((value) => sanitizeUrl(value) !== null, 'Must be an http(s) URL');
+export const paginationSchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(PAGE_SIZE_MAX).default(PAGE_SIZE_DEFAULT),
+});
+export const blacklistStatusSchema = z.enum(['ACTIVE', 'REMOVED', 'PENDING_REVIEW', 'APPEALED']);
+export const appealStatusSchema = z.enum(['NONE', 'PENDING', 'ACCEPTED', 'DENIED', 'NEEDS_MORE_INFO']);
+export const moderatorRoleSchema = z.enum([
+  'OWNER', 'GLOBAL_ADMIN', 'BLACKLIST_MODERATOR', 'SERVER_ADMIN', 'READ_ONLY_AUDITOR',
+]);
+export const enforcementActionSchema = z.enum([
+  'BAN_SUCCESS', 'BAN_FAILED', 'DRY_RUN', 'REVIEW_ONLY', 'PROTECTED_ROLE_REVIEW',
+  'SKIPPED_GUILD_OWNER', 'SKIPPED_ROLE_HIERARCHY', 'MISSING_PERMISSION', 'NOT_IN_GUILD',
+]);
+export const enforcementTriggerSchema = z.enum([
+  'BLACKLIST_ADDED', 'MEMBER_JOIN', 'MANUAL_SWEEP', 'BOT_JOINED_GUILD',
+]);
+
+export const blacklistCreateSchema = z.object({
+  userId: snowflakeSchema,
+  reason: z.string().trim().min(10).max(1000),
+  evidenceLink: httpUrlSchema.optional().or(z.literal('')),
+  evidenceNotes: z.string().trim().max(2000).optional().or(z.literal('')),
+  internalNotes: z.string().trim().max(2000).optional().or(z.literal('')),
+  expiresAt: z.coerce.date().optional(),
+  confirmed: z.literal(true, { errorMap: () => ({ message: 'You must confirm this action' }) }),
+}).superRefine((data, context) => {
+  if (!data.evidenceLink && !data.evidenceNotes) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['evidenceLink'], message: 'Provide evidence' });
+  }
+  if (data.expiresAt && data.expiresAt <= new Date()) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['expiresAt'], message: 'Expiry must be in the future' });
+  }
+});
+
+export const blacklistUpdateSchema = z.object({
+  reason: z.string().trim().min(10).max(1000).optional(),
+  evidenceLink: httpUrlSchema.optional().or(z.literal('')),
+  evidenceNotes: z.string().trim().max(2000).optional().or(z.literal('')),
+  internalNotes: z.string().trim().max(2000).optional().or(z.literal('')),
+  expiresAt: z.coerce.date().nullable().optional(),
+}).refine((data) => Object.keys(data).length > 0, 'No changes supplied');
+
+export const blacklistRemoveSchema = z.object({
+  removalReason: z.string().trim().min(5).max(1000),
+  confirmed: z.literal(true),
+});
+export const blacklistSearchSchema = paginationSchema.extend({
+  query: z.string().trim().max(100).optional(),
+  status: blacklistStatusSchema.optional(),
+  appealStatus: appealStatusSchema.optional(),
+  moderatorId: snowflakeSchema.optional(),
+  format: z.enum(['json', 'csv']).default('json'),
+});
+
+export const guildConfigUpdateSchema = z.object({
+  enforcementEnabled: z.boolean().optional(),
+  autoBanEnabled: z.boolean().optional(),
+  reviewOnly: z.boolean().optional(),
+  dryRun: z.boolean().optional(),
+  logChannelId: snowflakeSchema.nullable().optional(),
+  appealChannelId: snowflakeSchema.nullable().optional(),
+  protectedRoleIds: z.array(snowflakeSchema).max(25).optional(),
+  dashboardRoleIds: z.array(snowflakeSchema).max(25).optional(),
+});
+export const guildRemoveSchema = z.object({ guildId: snowflakeSchema, confirmed: z.literal(true) });
+
+export const enforcementSearchSchema = paginationSchema.extend({
+  userId: snowflakeSchema.optional(),
+  guildId: snowflakeSchema.optional(),
+  moderatorId: snowflakeSchema.optional(),
+  entryId: z.string().cuid().optional(),
+  action: enforcementActionSchema.optional(),
+  trigger: enforcementTriggerSchema.optional(),
+  dryRun: z.string().transform((value) => value === 'true').optional(),
+  success: z.string().transform((value) => value === 'true').optional(),
+  from: z.coerce.date().optional(),
+  to: z.coerce.date().optional(),
+});
+
+export const moderatorUpsertSchema = z.object({
+  discordId: snowflakeSchema,
+  role: moderatorRoleSchema.exclude(['OWNER']),
+});
+export const moderatorSuspendSchema = z.object({
+  suspended: z.boolean(),
+  reason: z.string().trim().max(500).optional(),
+});
+
+export const appealCreateSchema = z.object({
+  userId: snowflakeSchema,
+  contact: z.string().trim().min(3).max(200),
+  explanation: z.string().trim().min(30).max(4000),
+  agreedToTerms: z.literal(true),
+  captchaToken: z.string().optional().default(''),
+});
+export const appealDecisionSchema = z.object({
+  status: appealStatusSchema.exclude(['NONE']),
+  internalNotes: z.string().trim().max(2000).optional(),
+  removeFromBlacklist: z.boolean().default(false),
+  removalReason: z.string().trim().max(1000).optional(),
+});
+export const appealSearchSchema = paginationSchema.extend({
+  status: appealStatusSchema.optional(),
+  userId: snowflakeSchema.optional(),
+});
+export const auditCategorySchema = z.enum([
+  'AUTH',
+  'BLACKLIST',
+  'GUILD_CONFIG',
+  'MODERATOR',
+  'APPEAL',
+  'ENFORCEMENT',
+  'SECURITY',
+  'SYSTEM',
+]);
+
+export const auditSearchSchema = paginationSchema.extend({
+  actorId: snowflakeSchema.optional(),
+  category: auditCategorySchema.optional(),
+  guildId: snowflakeSchema.optional(),
+  from: z.coerce.date().optional(),
+  to: z.coerce.date().optional(),
+});
+
+export type BlacklistCreateInput = z.infer<typeof blacklistCreateSchema>;
+export type BlacklistUpdateInput = z.infer<typeof blacklistUpdateSchema>;
+export type BlacklistRemoveInput = z.infer<typeof blacklistRemoveSchema>;
+export type BlacklistSearchInput = z.infer<typeof blacklistSearchSchema>;
+export type GuildConfigUpdateInput = z.infer<typeof guildConfigUpdateSchema>;
+export type EnforcementSearchInput = z.infer<typeof enforcementSearchSchema>;
+export type ModeratorUpsertInput = z.infer<typeof moderatorUpsertSchema>;
+export type AppealCreateInput = z.infer<typeof appealCreateSchema>;
+export type AppealDecisionInput = z.infer<typeof appealDecisionSchema>;

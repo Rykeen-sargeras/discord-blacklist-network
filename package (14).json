@@ -1,0 +1,42 @@
+import type { ApiErrorBody } from '@blacklist/shared';
+
+export const API_URL = window.__APP_CONFIG__?.API_URL ?? (import.meta.env.VITE_API_URL as string | undefined) ?? 'http://localhost:3001';
+export const CAPTCHA_PROVIDER = (window.__APP_CONFIG__?.CAPTCHA_PROVIDER ?? import.meta.env.VITE_CAPTCHA_PROVIDER ?? 'none') as 'turnstile' | 'hcaptcha' | 'none';
+export const CAPTCHA_SITE_KEY = window.__APP_CONFIG__?.CAPTCHA_SITE_KEY ?? import.meta.env.VITE_CAPTCHA_SITE_KEY ?? '';
+let csrfToken: string | null = null;
+
+export class ApiError extends Error {
+  public constructor(public status: number, public code: string, message: string, public details?: unknown) {
+    super(message);
+  }
+}
+
+async function loadCsrf(): Promise<string> {
+  if (csrfToken) return csrfToken;
+  const response = await fetch(`${API_URL}/api/security/csrf`, { credentials: 'include' });
+  if (!response.ok) throw new Error('Unable to initialize dashboard security.');
+  const data = await response.json() as { token: string };
+  csrfToken = data.token;
+  return data.token;
+}
+
+export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = (init.method ?? 'GET').toUpperCase();
+  const headers = new Headers(init.headers);
+  if (init.body && !headers.has('content-type')) headers.set('content-type', 'application/json');
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) headers.set('x-csrf-token', await loadCsrf());
+
+  const response = await fetch(`${API_URL}${path}`, { ...init, headers, credentials: 'include' });
+  if (response.status === 204) return undefined as T;
+  if (!response.ok) {
+    let body: ApiErrorBody | undefined;
+    try { body = await response.json() as ApiErrorBody; } catch { body = undefined; }
+    if (response.status === 403 && body?.error.code === 'CSRF_INVALID') csrfToken = null;
+    throw new ApiError(response.status, body?.error.code ?? 'REQUEST_FAILED', body?.error.message ?? 'Request failed.', body?.error.details);
+  }
+  const contentType = response.headers.get('content-type') ?? '';
+  if (contentType.includes('text/csv')) return await response.text() as T;
+  return response.json() as Promise<T>;
+}
+
+export function discordLoginUrl(): string { return `${API_URL}/api/auth/login`; }

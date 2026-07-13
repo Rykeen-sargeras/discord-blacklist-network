@@ -1,0 +1,96 @@
+import type { Capability, ModeratorRoleName } from './constants.js';
+
+export interface SessionUser {
+  id: string;
+  username: string;
+  globalName: string | null;
+  avatarUrl: string | null;
+  isBotOwner: boolean;
+  role: ModeratorRoleName | null;
+  suspended: boolean;
+  capabilities: Capability[];
+}
+
+export interface ManageableGuild {
+  id: string;
+  name: string;
+  iconUrl: string | null;
+  owner: boolean;
+  canManage: boolean;
+  botInstalled: boolean;
+  configured: boolean;
+  enforcementEnabled: boolean;
+  reviewOnly: boolean;
+  dryRun: boolean;
+  botHasBanPermission: boolean;
+  botCanSendLogMessages: boolean;
+  hasHierarchyProblem: boolean;
+}
+
+export interface GuildChannelOption { id: string; name: string; botCanSend: boolean; }
+export interface GuildRoleOption {
+  id: string; name: string; position: number; color: number; aboveBot: boolean;
+}
+export interface GuildHealth {
+  guildId: string;
+  botHasBanPermission: boolean;
+  botCanSendLogMessages: boolean;
+  botRolePosition: number;
+  highestRoleAboveBotName: string | null;
+  hierarchyProblem: boolean;
+  lastHealthCheckAt: string | null;
+  missingPermissions: string[];
+}
+export interface DashboardStats {
+  participatingGuilds: number;
+  activeBlacklistEntries: number;
+  totalBansPerformed: number;
+  failedEnforcements: number;
+  guildsMissingPermissions: number;
+  globalDryRun: boolean;
+  recentActivity: EnforcementLogView[];
+}
+export interface EnforcementLogView {
+  id: string;
+  entryId: string | null;
+  caseId: string | null;
+  guildId: string;
+  guildName: string | null;
+  userId: string;
+  action: string;
+  trigger: string;
+  success: boolean;
+  dryRun: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+}
+export interface BlacklistEntryView {
+  id: string;
+  caseId: string;
+  userId: string;
+  username: string | null;
+  avatarUrl: string | null;
+  reason: string;
+  evidenceLink: string | null;
+  evidenceNotes: string | null;
+  internalNotes: string | null;
+  status: string;
+  appealStatus: string;
+  createdById: string;
+  createdByTag: string | null;
+  createdAt: string;
+  expiresAt: string | null;
+  removalReason: string | null;
+  removedById: string | null;
+  removedAt: string | null;
+  lastEnforcedAt: string | null;
+  successfulBans: number;
+  failedBans: number;
+}
+export interface Paginated<T> {
+  items: T[]; page: number; pageSize: number; total: number; totalPages: number;
+}
+export interface ApiErrorBody {
+  error: { code: string; message: string; details?: unknown };
+}

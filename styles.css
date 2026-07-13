@@ -1,0 +1,17 @@
+import { Link } from 'react-router-dom';
+import { discordLoginUrl } from '../api.js';
+
+export function LoginPage() {
+  return (
+    <div className="auth-page">
+      <div className="auth-card">
+        <div className="brand large"><span className="brand-mark">BL</span><span>Blacklist Network</span></div>
+        <h1>Shared moderation, controlled by your server</h1>
+        <p>Sign in with Discord to configure servers where you hold Administrator or Manage Server permission. Enforcement is disabled until an administrator explicitly enables it.</p>
+        <a className="button primary full" href={discordLoginUrl()}>Continue with Discord</a>
+        <div className="notice">This dashboard requests only your basic Discord identity and server list. It never asks for your password.</div>
+        <Link to="/appeal" className="muted-link">Submit a blacklist appeal</Link>
+      </div>
+    </div>
+  );
+}

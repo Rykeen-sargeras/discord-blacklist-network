@@ -1,0 +1,48 @@
+import { describe, expect, it } from 'vitest';
+import {
+  canManageGuild,
+  DiscordPermissionBits,
+  escapeDiscordMentions,
+  formatCaseId,
+  resolveCapabilities,
+  sanitizeUrl,
+  blacklistCreateSchema,
+  auditSearchSchema,
+} from '../src/index.js';
+
+describe('shared helpers', () => {
+  it('accepts Administrator and Manage Guild', () => {
+    expect(canManageGuild(DiscordPermissionBits.ADMINISTRATOR)).toBe(true);
+    expect(canManageGuild(DiscordPermissionBits.MANAGE_GUILD)).toBe(true);
+    expect(canManageGuild(0n)).toBe(false);
+  });
+
+  it('neutralizes Discord mentions', () => {
+    expect(escapeDiscordMentions('@everyone <@123456789012345678>'))
+      .not.toContain('@everyone');
+  });
+
+  it('only accepts http(s) evidence links', () => {
+    expect(sanitizeUrl('https://example.com/evidence')).toContain('https://');
+    expect(sanitizeUrl('javascript:alert(1)')).toBeNull();
+  });
+
+  it('formats case IDs', () => expect(formatCaseId(42)).toBe('BL-000042'));
+
+  it('owner always receives all capabilities', () => {
+    expect(resolveCapabilities({ isBotOwner: true, role: null, suspended: true }).length).toBeGreaterThan(5);
+  });
+
+  it('requires evidence and confirmation before creating a blacklist entry', () => {
+    const result = blacklistCreateSchema.safeParse({
+      userId: '123456789012345678',
+      reason: 'A sufficiently detailed moderation reason.',
+      confirmed: false,
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it('rejects unknown audit categories', () => {
+    expect(auditSearchSchema.safeParse({ category: 'INVENTED' }).success).toBe(false);
+  });
+});

@@ -1,0 +1,258 @@
+import { Router } from 'express';
+import { JOB_NAMES } from '@blacklist/config';
+import { PG_UNIQUE_VIOLATION, Prisma, prisma, type BlacklistEntry } from '@blacklist/database';
+import {
+  blacklistCreateSchema,
+  blacklistRemoveSchema,
+  blacklistSearchSchema,
+  blacklistUpdateSchema,
+  formatCaseId,
+  parseCaseId,
+  type BlacklistCreateInput,
+  type BlacklistRemoveInput,
+  type BlacklistSearchInput,
+  type BlacklistUpdateInput,
+} from '@blacklist/shared';
+import { writeAudit } from '../lib/audit.js';
+import { discordAvatarUrl, getDiscordUser } from '../lib/discord.js';
+import { asyncHandler, HttpError } from '../lib/http.js';
+import { enforcementQueue } from '../lib/queue.js';
+import { requireCapability } from '../middleware/auth.js';
+import { parseQuery, validateBody } from '../middleware/validate.js';
+
+export const blacklistRouter = Router();
+
+function serializeEntry(entry: BlacklistEntry) {
+  return { ...entry, caseId: formatCaseId(entry.caseNumber) };
+}
+
+function jsonSnapshot(value: unknown): Prisma.InputJsonValue {
+  return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
+}
+
+function csvCell(value: unknown): string {
+  const text = value === null || value === undefined ? '' : String(value);
+  return `"${text.replaceAll('"', '""')}"`;
+}
+
+blacklistRouter.get('/preview', requireCapability('blacklist:create'), asyncHandler(async (_request, response) => {
+  const participatingGuilds = await prisma.guildConfig.count({
+    where: { active: true, enforcementEnabled: true },
+  });
+  response.json({ participatingGuilds });
+}));
+
+blacklistRouter.get('/', requireCapability('blacklist:read'), asyncHandler(async (request, response) => {
+  const query = parseQuery<BlacklistSearchInput>(blacklistSearchSchema, request.query);
+  const caseNumber = query.query ? parseCaseId(query.query) : null;
+  const where: Prisma.BlacklistEntryWhereInput = {
+    ...(query.status ? { status: query.status } : {}),
+    ...(query.appealStatus ? { appealStatus: query.appealStatus } : {}),
+    ...(query.moderatorId ? { createdById: query.moderatorId } : {}),
+    ...(query.query ? {
+      OR: [
+        { userId: { contains: query.query } },
+        { username: { contains: query.query, mode: 'insensitive' } },
+        { reason: { contains: query.query, mode: 'insensitive' } },
+        ...(caseNumber ? [{ caseNumber }] : []),
+      ],
+    } : {}),
+  };
+  const [items, total] = await Promise.all([
+    prisma.blacklistEntry.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      skip: (query.page - 1) * query.pageSize,
+      take: query.pageSize,
+    }),
+    prisma.blacklistEntry.count({ where }),
+  ]);
+
+  if (query.format === 'csv') {
+    const rows = [
+      ['caseId', 'userId', 'username', 'status', 'reason', 'evidenceLink', 'createdById', 'createdAt', 'expiresAt'],
+      ...items.map((entry) => [
+        formatCaseId(entry.caseNumber), entry.userId, entry.username, entry.status, entry.reason,
+        entry.evidenceLink, entry.createdById, entry.createdAt.toISOString(), entry.expiresAt?.toISOString(),
+      ]),
+    ];
+    response.setHeader('content-type', 'text/csv; charset=utf-8');
+    response.setHeader('content-disposition', 'attachment; filename="blacklist.csv"');
+    response.send(rows.map((row) => row.map(csvCell).join(',')).join('\n'));
+    return;
+  }
+
+  response.json({
+    items: items.map(serializeEntry),
+    page: query.page,
+    pageSize: query.pageSize,
+    total,
+    totalPages: Math.ceil(total / query.pageSize),
+  });
+}));
+
+blacklistRouter.post('/', requireCapability('blacklist:create'), validateBody(blacklistCreateSchema), asyncHandler(async (request, response) => {
+  const actor = response.locals.actor as { id: string; username: string };
+  const input = request.body as BlacklistCreateInput;
+  const discordUser = await getDiscordUser(input.userId);
+
+  let entry: BlacklistEntry;
+  try {
+    entry = await prisma.$transaction(async (transaction) => {
+      const created = await transaction.blacklistEntry.create({
+        data: {
+          userId: input.userId,
+          username: discordUser?.username,
+          avatarUrl: discordUser ? discordAvatarUrl(discordUser) : null,
+          reason: input.reason,
+          evidenceLink: input.evidenceLink || null,
+          evidenceNotes: input.evidenceNotes || null,
+          internalNotes: input.internalNotes || null,
+          expiresAt: input.expiresAt,
+          createdById: actor.id,
+          createdByTag: actor.username,
+          status: 'ACTIVE',
+        },
+      });
+      await transaction.blacklistRevision.create({
+        data: {
+          entryId: created.id,
+          action: 'CREATED',
+          changedById: actor.id,
+          after: jsonSnapshot(created),
+        },
+      });
+      return created;
+    });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === PG_UNIQUE_VIOLATION) {
+      throw new HttpError(409, 'DUPLICATE_ACTIVE_ENTRY', 'This Discord user already has an active blacklist entry.');
+    }
+    throw error;
+  }
+
+  await Promise.all([
+    enforcementQueue.add(
+      JOB_NAMES.ENFORCE_BLACKLIST_ENTRY,
+      { entryId: entry.id, moderatorId: actor.id },
+      { jobId: `entry-${entry.id}` },
+    ),
+    enforcementQueue.add(
+      JOB_NAMES.BROADCAST_BLACKLIST_CHANGE,
+      { entryId: entry.id, change: 'CREATED' },
+      { jobId: `broadcast-created-${entry.id}` },
+    ),
+  ]);
+  await writeAudit(request, {
+    category: 'BLACKLIST', action: 'blacklist.created', targetType: 'blacklist_entry', targetId: entry.id,
+    metadata: { caseId: formatCaseId(entry.caseNumber), userId: entry.userId },
+  });
+  response.status(201).json({ entry: serializeEntry(entry) });
+}));
+
+blacklistRouter.get('/:entryId', requireCapability('blacklist:read'), asyncHandler(async (request, response) => {
+  const entry = await prisma.blacklistEntry.findUnique({
+    where: { id: request.params.entryId },
+    include: {
+      revisions: { orderBy: { changedAt: 'desc' } },
+      enforcements: { orderBy: { createdAt: 'desc' }, take: 250, include: { guild: { select: { name: true } } } },
+      appeals: { orderBy: { createdAt: 'desc' } },
+    },
+  });
+  if (!entry) throw new HttpError(404, 'ENTRY_NOT_FOUND', 'Blacklist entry not found.');
+  response.json({ entry: { ...entry, caseId: formatCaseId(entry.caseNumber) } });
+}));
+
+blacklistRouter.patch('/:entryId', requireCapability('blacklist:edit'), validateBody(blacklistUpdateSchema), asyncHandler(async (request, response) => {
+  const actor = response.locals.actor as { id: string };
+  const input = request.body as BlacklistUpdateInput;
+  const existing = await prisma.blacklistEntry.findUnique({ where: { id: request.params.entryId } });
+  if (!existing) throw new HttpError(404, 'ENTRY_NOT_FOUND', 'Blacklist entry not found.');
+
+  const updated = await prisma.$transaction(async (transaction) => {
+    const item = await transaction.blacklistEntry.update({
+      where: { id: existing.id },
+      data: {
+        ...(input.reason !== undefined ? { reason: input.reason } : {}),
+        ...(input.evidenceLink !== undefined ? { evidenceLink: input.evidenceLink || null } : {}),
+        ...(input.evidenceNotes !== undefined ? { evidenceNotes: input.evidenceNotes || null } : {}),
+        ...(input.internalNotes !== undefined ? { internalNotes: input.internalNotes || null } : {}),
+        ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
+      },
+    });
+    await transaction.blacklistRevision.create({
+      data: {
+        entryId: item.id,
+        action: 'EDITED',
+        changedById: actor.id,
+        before: jsonSnapshot(existing),
+        after: jsonSnapshot(item),
+      },
+    });
+    return item;
+  });
+  await enforcementQueue.add(
+    JOB_NAMES.BROADCAST_BLACKLIST_CHANGE,
+    { entryId: updated.id, change: 'EDITED' },
+    { jobId: `broadcast-edited-${updated.id}-${Date.now()}` },
+  );
+  await writeAudit(request, {
+    category: 'BLACKLIST', action: 'blacklist.edited', targetType: 'blacklist_entry', targetId: updated.id,
+  });
+  response.json({ entry: serializeEntry(updated) });
+}));
+
+blacklistRouter.post('/:entryId/remove', requireCapability('blacklist:remove'), validateBody(blacklistRemoveSchema), asyncHandler(async (request, response) => {
+  const actor = response.locals.actor as { id: string };
+  const input = request.body as BlacklistRemoveInput;
+  const existing = await prisma.blacklistEntry.findUnique({ where: { id: request.params.entryId } });
+  if (!existing) throw new HttpError(404, 'ENTRY_NOT_FOUND', 'Blacklist entry not found.');
+  if (existing.status === 'REMOVED') throw new HttpError(409, 'ENTRY_ALREADY_REMOVED', 'This entry is already inactive.');
+
+  const removed = await prisma.$transaction(async (transaction) => {
+    const item = await transaction.blacklistEntry.update({
+      where: { id: existing.id },
+      data: {
+        status: 'REMOVED',
+        removalReason: input.removalReason,
+        removedById: actor.id,
+        removedAt: new Date(),
+      },
+    });
+    await transaction.blacklistRevision.create({
+      data: {
+        entryId: item.id,
+        action: 'REMOVED',
+        changedById: actor.id,
+        note: input.removalReason,
+        before: jsonSnapshot(existing),
+        after: jsonSnapshot(item),
+      },
+    });
+    return item;
+  });
+  await enforcementQueue.add(
+    JOB_NAMES.BROADCAST_BLACKLIST_CHANGE,
+    { entryId: removed.id, change: 'REMOVED', note: input.removalReason },
+    { jobId: `broadcast-removed-${removed.id}-${Date.now()}` },
+  );
+  await writeAudit(request, {
+    category: 'BLACKLIST', action: 'blacklist.removed', targetType: 'blacklist_entry', targetId: removed.id,
+  });
+  response.json({ entry: serializeEntry(removed) });
+}));
+
+blacklistRouter.post('/:entryId/sweep', requireCapability('blacklist:create'), asyncHandler(async (request, response) => {
+  const actor = response.locals.actor as { id: string };
+  const entry = await prisma.blacklistEntry.findUnique({ where: { id: request.params.entryId } });
+  if (!entry || entry.status !== 'ACTIVE') throw new HttpError(404, 'ACTIVE_ENTRY_NOT_FOUND', 'Active blacklist entry not found.');
+  const job = await enforcementQueue.add(
+    JOB_NAMES.ENFORCE_BLACKLIST_ENTRY,
+    { entryId: entry.id, moderatorId: actor.id, trigger: 'MANUAL_SWEEP' },
+    { jobId: `manual-${entry.id}-${Date.now()}` },
+  );
+  await writeAudit(request, {
+    category: 'ENFORCEMENT', action: 'enforcement.manual_sweep', targetType: 'blacklist_entry', targetId: entry.id,
+  });
+  response.status(202).json({ queued: true, jobId: job.id });
+}));

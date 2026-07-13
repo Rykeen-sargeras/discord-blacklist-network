@@ -1,0 +1,12 @@
+import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
+import { apiFetch } from '../api.js';
+import { ErrorNotice, Loading } from '../components/State.js';
+
+interface AuditItem { id: string; category: string; action: string; actorId: string | null; actorTag: string | null; targetType: string | null; targetId: string | null; guildId: string | null; createdAt: string; }
+
+export function AuditPage() {
+  const [category, setCategory] = useState('');
+  const query = useQuery({ queryKey: ['audit', category], queryFn: () => apiFetch<{ items: AuditItem[] }>(`/api/audit?category=${category}`) });
+  return <><header className="page-header"><div><h1>Audit log</h1><p>Append-only records of dashboard, security, and moderation changes.</p></div></header><section className="panel"><div className="filters"><select value={category} onChange={(event) => setCategory(event.target.value)}><option value="">All categories</option><option>AUTH</option><option>BLACKLIST</option><option>GUILD_CONFIG</option><option>MODERATOR</option><option>APPEAL</option><option>ENFORCEMENT</option><option>SECURITY</option><option>SYSTEM</option></select></div>{query.isLoading ? <Loading /> : query.error ? <ErrorNotice error={query.error} /> : <div className="table-wrap"><table><thead><tr><th>Time</th><th>Category</th><th>Action</th><th>Actor</th><th>Target</th><th>Guild</th></tr></thead><tbody>{query.data!.items.map((item) => <tr key={item.id}><td>{new Date(item.createdAt).toLocaleString()}</td><td>{item.category}</td><td>{item.action}</td><td>{item.actorTag ?? item.actorId ?? 'System'}</td><td>{item.targetType ? `${item.targetType}: ${item.targetId}` : '—'}</td><td>{item.guildId ?? '—'}</td></tr>)}</tbody></table></div>}</section></>;
+}

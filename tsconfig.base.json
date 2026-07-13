@@ -1,0 +1,39 @@
+export function escapeDiscordMentions(input: string): string {
+  return input
+    .replace(/@(everyone|here)/gi, '@\u200b$1')
+    .replace(/<@!?(\d+)>/g, '<@\u200b$1>')
+    .replace(/<@&(\d+)>/g, '<@\u200b&$1>')
+    .replace(/<#(\d+)>/g, '<#\u200b$1>');
+}
+
+export function escapeMarkdown(input: string): string {
+  return input.replace(/([*_~`|\\>])/g, '\\$1');
+}
+
+export function safeEmbedText(input: string, maxLength = 1024): string {
+  const cleaned = escapeDiscordMentions(escapeMarkdown(input.trim()));
+  return cleaned.length > maxLength ? `${cleaned.slice(0, maxLength - 1)}…` : cleaned;
+}
+
+export function sanitizeUrl(input: string): string | null {
+  try {
+    const url = new URL(input.trim());
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    return url.toString();
+  } catch { return null; }
+}
+
+export function isSnowflake(value: string): boolean {
+  return /^\d{17,20}$/.test(value);
+}
+
+export function formatCaseId(caseNumber: number): string {
+  return `BL-${String(caseNumber).padStart(6, '0')}`;
+}
+
+export function parseCaseId(caseId: string): number | null {
+  const match = /^BL-(\d{1,10})$/i.exec(caseId.trim());
+  if (!match?.[1]) return null;
+  const value = Number.parseInt(match[1], 10);
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}

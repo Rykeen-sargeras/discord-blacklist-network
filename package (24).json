@@ -1,0 +1,75 @@
+export const DiscordPermissionBits = {
+  CREATE_INSTANT_INVITE: 1n << 0n,
+  KICK_MEMBERS: 1n << 1n,
+  BAN_MEMBERS: 1n << 2n,
+  ADMINISTRATOR: 1n << 3n,
+  MANAGE_CHANNELS: 1n << 4n,
+  MANAGE_GUILD: 1n << 5n,
+  VIEW_AUDIT_LOG: 1n << 7n,
+  VIEW_CHANNEL: 1n << 10n,
+  SEND_MESSAGES: 1n << 11n,
+  EMBED_LINKS: 1n << 14n,
+  READ_MESSAGE_HISTORY: 1n << 16n,
+} as const;
+
+export const OAUTH_SCOPES = ['identify', 'guilds'] as const;
+export const DISCORD_API_BASE = 'https://discord.com/api/v10';
+export const DISCORD_CDN_BASE = 'https://cdn.discordapp.com';
+export const PAGE_SIZE_DEFAULT = 25;
+export const PAGE_SIZE_MAX = 100;
+
+export const MODERATOR_ROLE_ORDER = [
+  'OWNER',
+  'GLOBAL_ADMIN',
+  'BLACKLIST_MODERATOR',
+  'SERVER_ADMIN',
+  'READ_ONLY_AUDITOR',
+] as const;
+export type ModeratorRoleName = (typeof MODERATOR_ROLE_ORDER)[number];
+
+export const MODERATOR_ROLE_LABELS: Record<ModeratorRoleName, string> = {
+  OWNER: 'Owner',
+  GLOBAL_ADMIN: 'Global administrator',
+  BLACKLIST_MODERATOR: 'Blacklist moderator',
+  SERVER_ADMIN: 'Server administrator',
+  READ_ONLY_AUDITOR: 'Read-only auditor',
+};
+
+export const CAPABILITIES = [
+  'blacklist:read',
+  'blacklist:create',
+  'blacklist:edit',
+  'blacklist:remove',
+  'blacklist:export',
+  'enforcement:read',
+  'appeals:read',
+  'appeals:decide',
+  'guild:read',
+  'guild:configure',
+  'guild:remove',
+  'moderators:read',
+  'moderators:manage',
+  'audit:read',
+  'stats:read',
+] as const;
+export type Capability = (typeof CAPABILITIES)[number];
+
+export const ROLE_CAPABILITIES: Record<ModeratorRoleName, readonly Capability[]> = {
+  OWNER: CAPABILITIES,
+  GLOBAL_ADMIN: [
+    'blacklist:read', 'blacklist:create', 'blacklist:edit', 'blacklist:remove',
+    'blacklist:export', 'enforcement:read', 'appeals:read', 'appeals:decide',
+    'guild:read', 'guild:configure', 'guild:remove', 'moderators:read',
+    'audit:read', 'stats:read',
+  ],
+  BLACKLIST_MODERATOR: [
+    'blacklist:read', 'blacklist:create', 'blacklist:edit', 'blacklist:remove',
+    'blacklist:export', 'enforcement:read', 'appeals:read', 'appeals:decide',
+    'guild:read', 'stats:read',
+  ],
+  SERVER_ADMIN: ['guild:read', 'guild:configure', 'enforcement:read', 'stats:read'],
+  READ_ONLY_AUDITOR: [
+    'blacklist:read', 'enforcement:read', 'appeals:read', 'guild:read',
+    'audit:read', 'stats:read',
+  ],
+};

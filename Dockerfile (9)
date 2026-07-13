@@ -1,0 +1,40 @@
+import type { EnforcementAction } from '@blacklist/database';
+
+export interface EnforcementDecisionInput {
+  globalDryRun: boolean;
+  guildDryRun: boolean;
+  reviewOnly: boolean;
+  autoBanEnabled: boolean;
+  targetIsGuildOwner: boolean;
+  botHasBanPermission: boolean;
+  targetAboveOrEqualToBot: boolean;
+  targetHasProtectedRole: boolean;
+}
+
+export interface EnforcementDecision {
+  action: EnforcementAction;
+  shouldBan: boolean;
+  reason: string;
+}
+
+export function decideEnforcement(input: EnforcementDecisionInput): EnforcementDecision {
+  if (input.targetIsGuildOwner) {
+    return { action: 'SKIPPED_GUILD_OWNER', shouldBan: false, reason: 'Discord does not allow banning a guild owner.' };
+  }
+  if (!input.botHasBanPermission) {
+    return { action: 'MISSING_PERMISSION', shouldBan: false, reason: 'The bot is missing Ban Members permission.' };
+  }
+  if (input.targetAboveOrEqualToBot) {
+    return { action: 'SKIPPED_ROLE_HIERARCHY', shouldBan: false, reason: 'The target role is equal to or above the bot role.' };
+  }
+  if (input.targetHasProtectedRole) {
+    return { action: 'PROTECTED_ROLE_REVIEW', shouldBan: false, reason: 'A protected role requires manual review.' };
+  }
+  if (input.globalDryRun || input.guildDryRun) {
+    return { action: 'DRY_RUN', shouldBan: false, reason: 'Dry-run mode is enabled.' };
+  }
+  if (input.reviewOnly || !input.autoBanEnabled) {
+    return { action: 'REVIEW_ONLY', shouldBan: false, reason: 'This server requires manual review.' };
+  }
+  return { action: 'BAN_SUCCESS', shouldBan: true, reason: 'Automatic enforcement approved.' };
+}

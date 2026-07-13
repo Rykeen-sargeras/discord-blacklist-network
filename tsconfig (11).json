@@ -1,0 +1,23 @@
+import type { ManageableGuild } from '@blacklist/shared';
+import { useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
+import { apiFetch } from '../api.js';
+import { Empty, ErrorNotice, Loading } from '../components/State.js';
+
+export function GuildsPage() {
+  const query = useQuery({ queryKey: ['guilds'], queryFn: () => apiFetch<{ items: ManageableGuild[] }>('/api/guilds') });
+  return (
+    <>
+      <header className="page-header"><div><h1>Servers</h1><p>Only servers where the bot is installed and you can manage the server appear here.</p></div></header>
+      {query.isLoading ? <Loading /> : query.error ? <ErrorNotice error={query.error} /> : query.data!.items.length === 0 ? (
+        <Empty>No manageable servers were found. Install the bot, then refresh this page.</Empty>
+      ) : <div className="card-grid">{query.data!.items.map((guild) => (
+        <Link className="guild-card large" to={`/guilds/${guild.id}`} key={guild.id}>
+          {guild.iconUrl ? <img src={guild.iconUrl} alt="" /> : <div className="guild-icon">{guild.name[0]}</div>}
+          <div><strong>{guild.name}</strong><small>{guild.configured ? (guild.enforcementEnabled ? 'Active' : 'Configured, disabled') : 'Setup required'}</small></div>
+          <span className={`status-dot ${guild.enforcementEnabled ? 'on' : ''}`} />
+        </Link>
+      ))}</div>}
+    </>
+  );
+}

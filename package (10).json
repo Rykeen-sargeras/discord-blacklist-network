@@ -1,0 +1,50 @@
+import type { DashboardStats, ManageableGuild, SessionUser } from '@blacklist/shared';
+import { useQuery } from '@tanstack/react-query';
+import { Link, useOutletContext } from 'react-router-dom';
+import { apiFetch } from '../api.js';
+import { ErrorNotice, Loading } from '../components/State.js';
+
+export function HomePage() {
+  const { user } = useOutletContext<{ user: SessionUser }>();
+  const canViewStats = user.capabilities.includes('stats:read');
+  const stats = useQuery({
+    queryKey: ['stats'],
+    queryFn: () => apiFetch<DashboardStats>('/api/stats'),
+    enabled: canViewStats,
+  });
+  const guilds = useQuery({
+    queryKey: ['guilds'],
+    queryFn: () => apiFetch<{ items: ManageableGuild[] }>('/api/guilds'),
+  });
+
+  return (
+    <>
+      <header className="page-header"><div><h1>Overview</h1><p>Welcome back, {user.globalName ?? user.username}.</p></div></header>
+      {canViewStats ? (
+        stats.isLoading ? <Loading /> : stats.error ? <ErrorNotice error={stats.error} /> : (
+          <>
+            <section className="stat-grid">
+              <article className="stat"><span>Participating servers</span><strong>{stats.data!.participatingGuilds}</strong></article>
+              <article className="stat"><span>Active blacklist entries</span><strong>{stats.data!.activeBlacklistEntries}</strong></article>
+              <article className="stat"><span>Successful bans</span><strong>{stats.data!.totalBansPerformed}</strong></article>
+              <article className="stat"><span>Failed enforcement</span><strong>{stats.data!.failedEnforcements}</strong></article>
+            </section>
+            {stats.data!.globalDryRun && <div className="alert warning"><strong>Global dry-run is enabled.</strong> The network will record actions but will not ban anyone.</div>}
+            <section className="panel"><div className="panel-header"><h2>Recent activity</h2><Link to="/enforcement">View all</Link></div>
+              <div className="table-wrap"><table><thead><tr><th>Time</th><th>User</th><th>Server</th><th>Action</th><th>Case</th></tr></thead><tbody>
+                {stats.data!.recentActivity.map((item) => <tr key={item.id}><td>{new Date(item.createdAt).toLocaleString()}</td><td><code>{item.userId}</code></td><td>{item.guildName}</td><td><span className={`badge ${item.success ? 'success' : 'danger'}`}>{item.action}</span></td><td>{item.caseId ?? '—'}</td></tr>)}
+              </tbody></table></div>
+            </section>
+          </>
+        )
+      ) : (
+        <div className="alert info">You have server-level access. Global blacklist records are visible only to authorized network moderators.</div>
+      )}
+      <section className="panel"><div className="panel-header"><h2>Your manageable servers</h2><Link to="/guilds">Configure</Link></div>
+        {guilds.isLoading ? <Loading /> : guilds.error ? <ErrorNotice error={guilds.error} /> : (
+          <div className="card-grid">{guilds.data!.items.slice(0, 6).map((guild) => <Link className="guild-card" to={`/guilds/${guild.id}`} key={guild.id}>{guild.iconUrl ? <img src={guild.iconUrl} alt="" /> : <div className="guild-icon">{guild.name[0]}</div>}<div><strong>{guild.name}</strong><small>{guild.enforcementEnabled ? 'Enforcement enabled' : 'Not enabled'}</small></div></Link>)}</div>
+        )}
+      </section>
+    </>
+  );
+}

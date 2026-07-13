@@ -1,0 +1,194 @@
+import { Router } from 'express';
+import { prisma } from '@blacklist/database';
+import {
+  guildConfigUpdateSchema,
+  type GuildConfigUpdateInput,
+} from '@blacklist/shared';
+import {
+  DiscordApiError,
+  discordGuildIconUrl,
+  ensureDiscordAccessToken,
+  getBotGuilds,
+  getOAuthGuilds,
+  sendDiscordMessage,
+} from '../lib/discord.js';
+import {
+  oauthUserCanManageGuild,
+  requireAccessibleOAuthGuild,
+  requireManagedOAuthGuild,
+  userHasDashboardRole,
+} from '../lib/guild-access.js';
+import { inspectGuild } from '../lib/guild-health.js';
+import { asyncHandler, HttpError } from '../lib/http.js';
+import { writeAudit } from '../lib/audit.js';
+import { requireAuth } from '../middleware/auth.js';
+import { validateBody } from '../middleware/validate.js';
+
+export const guildsRouter = Router();
+
+guildsRouter.use(requireAuth);
+
+guildsRouter.get('/', asyncHandler(async (request, response) => {
+  const accessToken = await ensureDiscordAccessToken(request);
+  const [oauthGuilds, botGuilds, configs] = await Promise.all([
+    getOAuthGuilds(accessToken),
+    getBotGuilds(),
+    prisma.guildConfig.findMany(),
+  ]);
+  const botGuildIds = new Set(botGuilds.map((guild) => guild.id));
+  const configMap = new Map(configs.map((config) => [config.guildId, config]));
+
+  const candidates = oauthGuilds.filter((guild) => botGuildIds.has(guild.id));
+  const items = (await Promise.all(candidates.map(async (guild) => {
+    const config = configMap.get(guild.id);
+    const canManage = oauthUserCanManageGuild(guild);
+    const delegated = canManage ? false : await userHasDashboardRole(request, guild.id, config?.dashboardRoleIds);
+    if (!canManage && !delegated) return null;
+    return {
+      id: guild.id,
+      name: guild.name,
+      iconUrl: discordGuildIconUrl(guild),
+      owner: guild.owner,
+      canManage,
+      botInstalled: true,
+      configured: Boolean(config?.active),
+      enforcementEnabled: config?.enforcementEnabled ?? false,
+      reviewOnly: config?.reviewOnly ?? false,
+      dryRun: config?.dryRun ?? true,
+      botHasBanPermission: config?.botHasBanPermission ?? false,
+      botCanSendLogMessages: config?.botCanSendLogMessages ?? false,
+      hasHierarchyProblem: config ? config.botRolePosition <= 0 : false,
+    };
+  }))).filter((item) => item !== null);
+  response.json({ items });
+}));
+
+guildsRouter.get('/:guildId', asyncHandler(async (request, response) => {
+  const access = await requireAccessibleOAuthGuild(request, request.params.guildId);
+  const { guild, canManage } = access;
+  const config = await prisma.guildConfig.findUnique({ where: { guildId: guild.id } });
+  const inspection = await inspectGuild(guild.id, config);
+  response.json({
+    guild: { id: guild.id, name: guild.name, iconUrl: discordGuildIconUrl(guild), owner: guild.owner },
+    canManage,
+    config,
+    ...inspection,
+  });
+}));
+
+guildsRouter.put('/:guildId', validateBody(guildConfigUpdateSchema), asyncHandler(async (request, response) => {
+  const actor = request.session.discord;
+  if (!actor) throw new HttpError(401, 'AUTH_REQUIRED', 'Please sign in.');
+  const guild = await requireManagedOAuthGuild(request, request.params.guildId);
+  const input = request.body as GuildConfigUpdateInput;
+  const existing = await prisma.guildConfig.findUnique({ where: { guildId: guild.id } });
+  const resultingLogChannel = input.logChannelId !== undefined ? input.logChannelId : existing?.logChannelId ?? null;
+  const resultingEnabled = input.enforcementEnabled ?? existing?.enforcementEnabled ?? false;
+  if (resultingEnabled && !resultingLogChannel) {
+    throw new HttpError(400, 'LOG_CHANNEL_REQUIRED', 'Choose a log channel before enabling enforcement.');
+  }
+
+  const inspectionBefore = await inspectGuild(guild.id, {
+    logChannelId: resultingLogChannel,
+    lastHealthCheckAt: existing?.lastHealthCheckAt ?? null,
+  });
+  const validChannelIds = new Set(inspectionBefore.channels.map((channel) => channel.id));
+  const validRoleIds = new Set(inspectionBefore.roles.map((role) => role.id));
+  if (input.logChannelId && !validChannelIds.has(input.logChannelId)) {
+    throw new HttpError(400, 'INVALID_LOG_CHANNEL', 'The selected log channel is unavailable to the bot.');
+  }
+  if (input.appealChannelId && !validChannelIds.has(input.appealChannelId)) {
+    throw new HttpError(400, 'INVALID_APPEAL_CHANNEL', 'The selected appeal channel is unavailable to the bot.');
+  }
+  if (input.protectedRoleIds?.some((id) => !validRoleIds.has(id)) || input.dashboardRoleIds?.some((id) => !validRoleIds.has(id))) {
+    throw new HttpError(400, 'INVALID_ROLE', 'One or more selected roles no longer exist.');
+  }
+
+  const config = await prisma.guildConfig.upsert({
+    where: { guildId: guild.id },
+    create: {
+      guildId: guild.id,
+      name: guild.name,
+      iconUrl: discordGuildIconUrl(guild),
+      configuredById: actor.id,
+      active: true,
+      removedAt: null,
+      ...input,
+      botHasBanPermission: inspectionBefore.health.botHasBanPermission,
+      botCanSendLogMessages: inspectionBefore.health.botCanSendLogMessages,
+      botRolePosition: inspectionBefore.health.botRolePosition,
+      lastHealthCheckAt: new Date(),
+    },
+    update: {
+      name: guild.name,
+      iconUrl: discordGuildIconUrl(guild),
+      active: true,
+      removedAt: null,
+      ...input,
+      botHasBanPermission: inspectionBefore.health.botHasBanPermission,
+      botCanSendLogMessages: inspectionBefore.health.botCanSendLogMessages,
+      botRolePosition: inspectionBefore.health.botRolePosition,
+      lastHealthCheckAt: new Date(),
+    },
+  });
+  await writeAudit(request, {
+    category: 'GUILD_CONFIG',
+    action: 'guild.config_updated',
+    targetType: 'guild',
+    targetId: guild.id,
+    guildId: guild.id,
+    metadata: input,
+  });
+  response.json({ config, health: inspectionBefore.health });
+}));
+
+guildsRouter.post('/:guildId/test-log', asyncHandler(async (request, response) => {
+  const guild = await requireManagedOAuthGuild(request, request.params.guildId);
+  const config = await prisma.guildConfig.findUnique({ where: { guildId: guild.id } });
+  if (!config?.logChannelId) throw new HttpError(400, 'LOG_CHANNEL_REQUIRED', 'Configure a log channel first.');
+  try {
+    await sendDiscordMessage(config.logChannelId, {
+      embeds: [{
+        title: 'Blacklist Network Test',
+        description: 'The bot can send moderation logs to this channel.',
+        color: 0x5865f2,
+        timestamp: new Date().toISOString(),
+      }],
+    });
+  } catch (error) {
+    if (error instanceof DiscordApiError) {
+      throw new HttpError(502, 'DISCORD_LOG_TEST_FAILED', 'Discord rejected the test message.', error.body);
+    }
+    throw error;
+  }
+  await writeAudit(request, { category: 'GUILD_CONFIG', action: 'guild.log_test', guildId: guild.id, targetId: guild.id });
+  response.json({ ok: true });
+}));
+
+guildsRouter.post('/:guildId/test-ban-permission', asyncHandler(async (request, response) => {
+  const guild = await requireManagedOAuthGuild(request, request.params.guildId);
+  const config = await prisma.guildConfig.findUnique({ where: { guildId: guild.id } });
+  const inspection = await inspectGuild(guild.id, config);
+  await prisma.guildConfig.updateMany({
+    where: { guildId: guild.id },
+    data: {
+      botHasBanPermission: inspection.health.botHasBanPermission,
+      botCanSendLogMessages: inspection.health.botCanSendLogMessages,
+      botRolePosition: inspection.health.botRolePosition,
+      lastHealthCheckAt: new Date(),
+    },
+  });
+  response.json({ ok: inspection.health.botHasBanPermission, health: inspection.health });
+}));
+
+guildsRouter.delete('/:guildId', asyncHandler(async (request, response) => {
+  const guild = await requireManagedOAuthGuild(request, request.params.guildId);
+  await prisma.guildConfig.updateMany({
+    where: { guildId: guild.id },
+    data: { active: false, enforcementEnabled: false, removedAt: new Date() },
+  });
+  await writeAudit(request, {
+    category: 'GUILD_CONFIG', action: 'guild.removed', targetType: 'guild', targetId: guild.id, guildId: guild.id,
+  });
+  response.status(204).end();
+}));

@@ -1,0 +1,48 @@
+import type { SessionUser } from '@blacklist/shared';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { useOutletContext, useParams } from 'react-router-dom';
+import { apiFetch } from '../api.js';
+import { ErrorNotice, Loading } from '../components/State.js';
+
+interface DetailResponse {
+  entry: {
+    id: string; caseId: string; userId: string; username: string | null; avatarUrl: string | null;
+    reason: string; evidenceLink: string | null; evidenceNotes: string | null; internalNotes: string | null;
+    status: string; appealStatus: string; createdByTag: string | null; createdById: string;
+    createdAt: string; expiresAt: string | null; removalReason: string | null; successfulBans: number; failedBans: number;
+    revisions: Array<{ id: string; action: string; changedById: string; changedAt: string; note: string | null }>;
+    enforcements: Array<{ id: string; guildId: string; userId: string; action: string; trigger: string; success: boolean; createdAt: string; guild: { name: string } }>;
+    appeals: Array<{ id: string; status: string; createdAt: string }>;
+  };
+}
+
+export function BlacklistDetailPage() {
+  const { entryId } = useParams();
+  const { user } = useOutletContext<{ user: SessionUser }>();
+  const queryClient = useQueryClient();
+  const query = useQuery({ queryKey: ['blacklist-entry', entryId], queryFn: () => apiFetch<DetailResponse>(`/api/blacklist/${entryId}`), enabled: Boolean(entryId) });
+  const [edit, setEdit] = useState({ reason: '', evidenceLink: '', evidenceNotes: '', internalNotes: '' });
+  const [removalReason, setRemovalReason] = useState('');
+  useEffect(() => { if (query.data) setEdit({ reason: query.data.entry.reason, evidenceLink: query.data.entry.evidenceLink ?? '', evidenceNotes: query.data.entry.evidenceNotes ?? '', internalNotes: query.data.entry.internalNotes ?? '' }); }, [query.data]);
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ['blacklist-entry', entryId] });
+  const update = useMutation({ mutationFn: () => apiFetch(`/api/blacklist/${entryId}`, { method: 'PATCH', body: JSON.stringify(edit) }), onSuccess: refresh });
+  const remove = useMutation({ mutationFn: () => apiFetch(`/api/blacklist/${entryId}/remove`, { method: 'POST', body: JSON.stringify({ removalReason, confirmed: true }) }), onSuccess: refresh });
+  const sweep = useMutation({ mutationFn: () => apiFetch(`/api/blacklist/${entryId}/sweep`, { method: 'POST' }) });
+
+  if (query.isLoading) return <Loading />;
+  if (query.error) return <ErrorNotice error={query.error} />;
+  const entry = query.data!.entry;
+  return (
+    <>
+      <header className="page-header"><div className="title-with-icon">{entry.avatarUrl && <img src={entry.avatarUrl} alt="" />}<div><h1>{entry.caseId}</h1><p>{entry.username ?? 'Unknown user'} · {entry.userId}</p></div></div><div className="actions">{entry.status === 'ACTIVE' && user.capabilities.includes('blacklist:create') && <button className="button" onClick={() => sweep.mutate()} disabled={sweep.isPending}>Run server sweep</button>}<span className={`badge ${entry.status === 'ACTIVE' ? 'danger' : 'neutral'}`}>{entry.status}</span></div></header>
+      {sweep.isSuccess && <div className="alert success">The enforcement sweep was queued.</div>}
+      <div className="detail-grid"><section className="panel"><h2>Case information</h2><dl className="details"><dt>Reason</dt><dd>{entry.reason}</dd><dt>Evidence</dt><dd>{entry.evidenceLink ? <a href={entry.evidenceLink} target="_blank" rel="noreferrer">Open evidence</a> : 'No link'}{entry.evidenceNotes && <p>{entry.evidenceNotes}</p>}</dd><dt>Internal notes</dt><dd>{entry.internalNotes || 'None'}</dd><dt>Added by</dt><dd>{entry.createdByTag ?? entry.createdById}</dd><dt>Created</dt><dd>{new Date(entry.createdAt).toLocaleString()}</dd><dt>Appeal</dt><dd>{entry.appealStatus}</dd><dt>Successful bans</dt><dd>{entry.successfulBans}</dd><dt>Failed bans</dt><dd>{entry.failedBans}</dd></dl></section>
+        {user.capabilities.includes('blacklist:edit') && <section className="panel form-panel"><h2>Edit case</h2><label>Reason<textarea rows={4} value={edit.reason} onChange={(event) => setEdit({ ...edit, reason: event.target.value })} /></label><label>Evidence link<input value={edit.evidenceLink} onChange={(event) => setEdit({ ...edit, evidenceLink: event.target.value })} /></label><label>Evidence notes<textarea rows={3} value={edit.evidenceNotes} onChange={(event) => setEdit({ ...edit, evidenceNotes: event.target.value })} /></label><label>Internal notes<textarea rows={3} value={edit.internalNotes} onChange={(event) => setEdit({ ...edit, internalNotes: event.target.value })} /></label>{update.error && <ErrorNotice error={update.error} />}<button className="button primary" onClick={() => update.mutate()} disabled={update.isPending}>Save changes</button></section>}
+      </div>
+      {entry.status === 'ACTIVE' && user.capabilities.includes('blacklist:remove') && <section className="panel danger-zone"><h2>Deactivate blacklist entry</h2><p>This preserves the complete record but stops future automatic enforcement.</p><div className="inline-form"><input value={removalReason} onChange={(event) => setRemovalReason(event.target.value)} placeholder="Removal reason" /><button className="button danger" disabled={removalReason.length < 5 || remove.isPending} onClick={() => remove.mutate()}>Deactivate</button></div>{remove.error && <ErrorNotice error={remove.error} />}</section>}
+      <section className="panel"><h2>Enforcement history</h2><div className="table-wrap"><table><thead><tr><th>Time</th><th>Server</th><th>Trigger</th><th>Result</th></tr></thead><tbody>{entry.enforcements.map((item) => <tr key={item.id}><td>{new Date(item.createdAt).toLocaleString()}</td><td>{item.guild.name}</td><td>{item.trigger}</td><td><span className={`badge ${item.success ? 'success' : 'danger'}`}>{item.action}</span></td></tr>)}</tbody></table></div></section>
+      <section className="panel"><h2>Audit history</h2><div className="timeline">{entry.revisions.map((revision) => <div key={revision.id}><strong>{revision.action}</strong><span>{new Date(revision.changedAt).toLocaleString()} by {revision.changedById}</span>{revision.note && <p>{revision.note}</p>}</div>)}</div></section>
+    </>
+  );
+}
